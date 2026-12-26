@@ -6,7 +6,6 @@
 #   curl -fsSL https://raw.githubusercontent.com/DaUmega/miscTools/refs/heads/main/torSSH.sh | bash -s -- install
 #
 #   install [key] [--tor-only]  server: install tor + openssh, harden sshd,
-                               open sshd port in active ufw if blocked,
 #                               open sshd port in active ufw if blocked
 #                               --tor-only also binds sshd to 127.0.0.1,
 #                               so it stops answering on the LAN
