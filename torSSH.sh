@@ -6,7 +6,6 @@
 #   curl -fsSL https://raw.githubusercontent.com/DaUmega/miscTools/refs/heads/main/torSSH.sh | bash -s -- install
 #
 #   install [key] [--tor-only]  server: install tor + openssh, harden sshd,
-                               open sshd port in active ufw if blocked,
 #                               open sshd port in active ufw if blocked
 #                               --tor-only also binds sshd to 127.0.0.1,
 #                               so it stops answering on the LAN
@@ -141,8 +140,9 @@ LoginGraceTime 30
 X11Forwarding no
 AllowAgentForwarding no
 PermitTunnel no
-ClientAliveInterval 300
-ClientAliveCountMax 2"
+ClientAliveInterval 30
+ClientAliveCountMax 10
+TCPKeepAlive yes"
   # AllowTcpForwarding stays on: the tunnel command needs it.
   [ "$1" = "1" ] && conf="$conf
 ListenAddress 127.0.0.1"
@@ -351,7 +351,7 @@ cmd_connect() { # connect user@onion [extra ssh args...]
   need_nc
   ssh -o "ProxyCommand=$(proxy_cmd)" \
       -o StrictHostKeyChecking=accept-new \
-      -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+      -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
       "$@"
 }
 
@@ -363,7 +363,7 @@ cmd_tunnel() { # tunnel user@onion [port]
   echo "SOCKS5 on 127.0.0.1:$port, Ctrl-C to stop"
   exec ssh -o "ProxyCommand=$(proxy_cmd)" \
       -o StrictHostKeyChecking=accept-new \
-      -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+      -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
       -D "127.0.0.1:$port" -N "$target"
 }
 
