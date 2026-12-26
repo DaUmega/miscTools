@@ -5,7 +5,9 @@
 # Direct run, no TTY (everything comes in as args; needs passwordless sudo or root):
 #   curl -fsSL https://raw.githubusercontent.com/DaUmega/miscTools/refs/heads/main/torSSH.sh | bash -s -- install
 #
-#   install [key] [--tor-only]  server: install tor + openssh, harden sshd
+#   install [key] [--tor-only]  server: install tor + openssh, harden sshd,
+                               open sshd port in active ufw if blocked,
+#                               open sshd port in active ufw if blocked
 #                               --tor-only also binds sshd to 127.0.0.1,
 #                               so it stops answering on the LAN
 #   serve                    server: create hidden service, print .onion
@@ -162,6 +164,57 @@ ListenAddress 127.0.0.1"
   run_root sshd -t || die "sshd config test failed, not restarting sshd"
 }
 
+open_ufw_ssh() { # $1 = tor-only (1/0); only touch an active ufw
+  if [ "$1" = "1" ]; then
+    echo "ufw: tor-only loopback bind, no inbound SSH rule needed"
+    return 0
+  fi
+  command -v ufw >/dev/null 2>&1 || { echo "ufw: not installed, skipping"; return 0; }
+
+  local status verbose port first num action
+  status=$(run_root ufw status numbered 2>/dev/null || true)
+  case "$status" in
+    *"Status: active"*) ;;
+    *) echo "ufw: inactive, leaving it alone"; return 0 ;;
+  esac
+
+  port=$(sshd_port)
+  # Ufw is first-match. Find the first unrestricted inbound rule for
+  # the sshd port (or the OpenSSH app profile when the port is 22).
+  first=$(printf '%s\n' "$status" \
+    | sed -nE 's/^\[[[:space:]]*([0-9]+)\][[:space:]]+/\1 /p' \
+    | awk -v p="$port" '
+        { num=$1; to=$2; action=$3; dir=$4; from=$5
+          if ($3 == "(v6)") { action=$4; dir=$5; from=$6 }
+          if (dir == "IN" && from == "Anywhere" &&
+              (to == p || to == p "/tcp" || (p == 22 && to == "OpenSSH"))) {
+            print num, action; exit
+          }
+        }')
+  num=${first%% *}; action=${first##* }
+  case "$action" in
+    ALLOW|LIMIT)
+      echo "ufw: SSH port $port/tcp already allowed"
+      return 0
+      ;;
+    DENY|REJECT)
+      # Insert before the blocking rule; appending after it would
+      # never match.
+      echo "ufw: SSH port $port/tcp blocked by rule $num, inserting allow"
+      run_root ufw insert "$num" allow "$port/tcp" comment 'torSSH'
+      return 0
+      ;;
+  esac
+
+  verbose=$(run_root ufw status verbose 2>/dev/null || true)
+  if printf '%s\n' "$verbose" | grep -q 'Default: allow (incoming)'; then
+    echo "ufw: default incoming policy allows SSH port $port/tcp"
+  else
+    echo "ufw: opening SSH port $port/tcp"
+    run_root ufw allow "$port/tcp" comment 'torSSH'
+  fi
+}
+
 cmd_install() {
   local key="" tor_only=0 a
   for a in "$@"; do
@@ -185,6 +238,7 @@ cmd_install() {
   fi
   run_root cp -n "$SSHD" "$SSHD.bak.$(date +%s)" 2>/dev/null || true
   harden_sshd "$tor_only"
+  open_ufw_ssh "$tor_only"
   run_root systemctl enable --now tor
   local unit; unit=$(ssh_unit)
   [ -n "$unit" ] || die "no ssh/sshd systemd unit found"
@@ -316,7 +370,8 @@ cmd_tunnel() { # tunnel user@onion [port]
 usage() {
   cat <<EOF
 usage: tor-ssh <command>
-  install [key] [--tor-only]  server: install tor + openssh, harden sshd
+  install [key] [--tor-only]  server: install tor + openssh, harden sshd,
+                               open sshd port in active ufw if blocked
   serve                    server: create hidden service, print .onion
   unserve                  server: remove hidden service (keys backed up)
   onion                    server: show .onion address
