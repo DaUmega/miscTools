@@ -206,6 +206,72 @@ if confirm "ignore lid switch in systemd (takes effect after reboot)"; then
         | sudo tee /etc/systemd/logind.conf.d/lid.conf >/dev/null
 fi
 
+# Server settings: unattended reboot after power loss. TPM unlocks the
+# LUKS disk (passphrase stays as fallback), autologin reaches the
+# desktop. Anyone who powers the box on gets the desktop; lock with
+# Meta+L after use. Idle lock settings are left alone.
+ini_set() { # ini_set <file> <section> <key> <value>: set one INI key
+    local f=$1 sec=$2 key=$3 val=$4 tmp
+    tmp=$(mktemp) || return 1
+    sudo test -f "$f" && sudo cat "$f" > "$tmp"
+    awk -v sec="[$sec]" -v key="$key" -v val="$val" '
+        /^\[/ { if (insec && !done) { print key "=" val; done=1 }
+                insec = ($0 == sec); if (insec) seen=1 }
+        insec && $0 ~ "^" key "=" { if (!done) { print key "=" val; done=1 } next }
+        { print }
+        END { if (!seen) print sec
+              if (!done) print key "=" val }' "$tmp" > "$tmp.new" \
+        && sudo install -m 644 "$tmp.new" "$f"
+    local rc=$?; rm -f "$tmp" "$tmp.new"; return $rc
+}
+
+if confirm "apply server settings (TPM disk auto-unlock + desktop autologin, for unattended reboot)"; then
+    # TPM LUKS auto-unlock, bound to PCR 7 (Secure Boot state).
+    uuid=$(sed -n 's/.*rd\.luks\.uuid=\([^ ]*\).*/\1/p' /proc/cmdline)
+    dev=/dev/disk/by-uuid/$uuid
+    if [[ -z $uuid || ! -b $dev ]]; then
+        echo "[i] No LUKS root in kernel cmdline, skipping TPM unlock."
+    elif ! grep -q 'sd-encrypt' /etc/mkinitcpio.conf; then
+        echo "[!] mkinitcpio hooks lack sd-encrypt, skipping TPM unlock (switch hooks manually first)."
+    elif [[ $(systemd-analyze has-tpm2 2>/dev/null | head -1) != yes ]]; then
+        echo "[!] No TPM2 found, skipping TPM unlock."
+    elif sudo systemd-cryptenroll "$dev" 2>/dev/null | grep -qw tpm2; then
+        echo "[i] TPM already enrolled for $dev, leaving it alone."
+    else
+        echo "[i] Enrolling TPM for $dev (asks your LUKS passphrase). Toggling Secure Boot later breaks auto-unlock until re-enrolled; passphrase still works."
+        if sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$dev"; then
+            if have limine-mkinitcpio; then sudo limine-mkinitcpio
+            else sudo mkinitcpio -P; fi
+        else
+            echo "[!] TPM enrollment failed, passphrase unlock unchanged."
+        fi
+    fi
+
+    # Desktop autologin, first boot only (Relogin=false).
+    dm=$(systemctl show display-manager -p Id --value 2>/dev/null)
+    session=""
+    for s in /usr/share/wayland-sessions/plasma.desktop \
+             /usr/share/wayland-sessions/*.desktop \
+             /usr/share/xsessions/*.desktop; do
+        [[ -f $s ]] && { session=$(basename "$s" .desktop); break; }
+    done
+    case $dm in
+        plasmalogin.service) conf=/etc/plasmalogin.conf ;;
+        sddm.service) sudo mkdir -p /etc/sddm.conf.d; conf=/etc/sddm.conf.d/autologin.conf ;;
+        *) conf="" ;;
+    esac
+    if [[ -n $conf && -n $session ]]; then
+        ini_set "$conf" Autologin User "$USER" \
+            && ini_set "$conf" Autologin Session "$session" \
+            && ini_set "$conf" Autologin Relogin false \
+            && echo "[i] Autologin set for $USER ($session) in $conf. Lock manually with Meta+L."
+    else
+        echo "[!] Unsupported display manager (${dm:-none}) or no session found, skipping autologin."
+    fi
+
+    echo "[i] BIOS (manual, cannot script): enable 'Power on AC attach' / 'Restore on AC Power Loss' so the box restarts itself after an outage."
+fi
+
 echo -e "\n[!] Next: UNOFFICIAL AUR packages (MEGAsync, Eddie, AppImageLauncher). Read each PKGBUILD before approving."
 if confirm "continue to the AUR section"; then
     if confirm "install MEGAsync (AUR)"; then aur megasync-bin || true; fi
