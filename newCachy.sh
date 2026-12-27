@@ -152,10 +152,12 @@ if have kwriteconfig6; then
         kwriteconfig6 --file kwinrc --group NightColor --key Active true
         have qdbus6 && qdbus6 org.kde.KWin /KWin reconfigure 2>/dev/null || true
     fi
-    if confirm "disable idle dimming/sleep, lid actions and screen lock"; then
-        for p in AC Battery; do
+    if confirm "never sleep/lock, screen off after 15 min idle (video playback inhibits this)"; then
+        for p in AC Battery LowBattery; do
             kwriteconfig6 --file powerdevilrc --group $p --group Display --key DimDisplayWhenIdle false
-            kwriteconfig6 --file powerdevilrc --group $p --group Display --key TurnOffDisplayWhenIdle false
+            kwriteconfig6 --file powerdevilrc --group $p --group Display --key TurnOffDisplayWhenIdle true
+            kwriteconfig6 --file powerdevilrc --group $p --group Display --key TurnOffDisplayIdleTimeoutSec 900
+            kwriteconfig6 --file powerdevilrc --group $p --group Display --key LockBeforeTurnOffDisplay false
             kwriteconfig6 --file powerdevilrc --group $p --group SuspendAndShutdown --key AutoSuspendAction 0
             kwriteconfig6 --file powerdevilrc --group $p --group SuspendAndShutdown --key LidAction 0
         done
